@@ -359,20 +359,22 @@
 
             const ticketRef = ref(db, `tickets/${rawInput}`);
 
-            try {
-                const result = await runTransaction(ticketRef, (currentTicket) => {
-                    if (currentTicket === null) {
-                        return; // Abort: ticket does not exist
-                    }
-                    if (currentTicket.status !== "unused") {
-                        return; // Abort: already used or invalid
-                    }
-                    return {
-                        ...currentTicket,
-                        status: "redeemed",
-                        redeemedAt: Date.now()
-                    };
-                });
+try {
+    const result = await runTransaction(ticketRef, (currentTicket) => {
+        console.log("Ticket snapshot in transaction:", rawInput, currentTicket);
+        if (currentTicket === null) {
+            return;
+        }
+        if (currentTicket.status !== "unused") {
+            return;
+        }
+        return {
+            ...currentTicket,
+            status: "redeemed",
+            redeemedAt: Date.now()
+        };
+    });
+    console.log("Transaction result:", result.committed, result.snapshot?.val());
 
                 if (!result.committed) {
                     ticketMsg.style.color = "#e74c3c";
