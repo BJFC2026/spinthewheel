@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Firebase Live Spin Wheel</title>
+    <title>Firebase Live Spin Wheel (Ticketed)</title>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -17,7 +17,50 @@
         }
 
         h1 { margin-bottom: 10px; color: #f1c40f; }
-        
+
+        .ticket-box {
+            background: #2c3e50;
+            padding: 16px 20px;
+            border-radius: 12px;
+            margin-top: 15px;
+            width: 100%;
+            max-width: 450px;
+            box-sizing: border-box;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+        }
+
+        .ticket-row {
+            display: flex;
+            gap: 10px;
+            margin-top: 8px;
+        }
+
+        .ticket-row input {
+            flex: 1;
+            padding: 12px;
+            font-size: 16px;
+            border-radius: 8px;
+            border: 1px solid #7f8c8d;
+            background: #34495e;
+            color: #fff;
+            text-transform: uppercase;
+        }
+
+        .ticket-row button {
+            width: auto;
+            margin-top: 0;
+            padding: 12px 20px;
+            font-size: 16px;
+            border-radius: 8px;
+        }
+
+        .ticket-msg {
+            margin-top: 8px;
+            font-size: 14px;
+            min-height: 20px;
+            color: #f1c40f;
+        }
+
         .container {
             display: flex;
             flex-wrap: wrap;
@@ -28,7 +71,6 @@
             margin-top: 20px;
         }
 
-        /* Wheel Canvas Styling */
         .wheel-container {
             position: relative;
             display: flex;
@@ -39,7 +81,6 @@
             margin: 0 auto;
         }
 
-        /* The Ticker/Pointer arrow */
         .pointer {
             position: absolute;
             top: -15px;
@@ -63,7 +104,6 @@
             box-sizing: border-box;
         }
 
-        /* UI Panels */
         .panel {
             background: #2c3e50;
             padding: 20px;
@@ -73,9 +113,8 @@
             flex: 1;
         }
 
-        /* Visibility control classes */
         .host-only, .admin-only { display: none; }
-        
+
         button {
             background: #e67e22;
             color: white;
@@ -92,7 +131,7 @@
         }
         button:hover { background: #d35400; }
         button:disabled { background: #7f8c8d; cursor: not-allowed; }
-        
+
         .reset-btn {
             background: #e74c3c;
             margin-top: 10px;
@@ -143,15 +182,25 @@
     <h1>🔮 Live Spin the Wheel</h1>
     <div id="status">Syncing game state...</div>
 
+    <!-- Ticket redemption box for GoCardless buyers -->
+    <div class="ticket-box" id="ticketBox">
+        <label for="ticketInput"><strong>Enter Your Ticket Number (1 spin per ticket):</strong></label>
+        <div class="ticket-row">
+            <input type="text" id="ticketInput" placeholder="e.g. TKT-84920" autocomplete="off">
+            <button id="redeemBtn" onclick="redeemAndSpin()">Spin Now</button>
+        </div>
+        <div class="ticket-msg" id="ticketMsg"></div>
+    </div>
+
     <div class="prize-display" id="prizeDisplay"></div>
 
     <div class="container">
         <div class="wheel-container">
             <div class="pointer"></div>
             <canvas id="canvas" width="450" height="450"></canvas>
-            
+
             <div class="host-only" id="spinControl">
-                <button id="spinBtn" onclick="requestSpin()">🎰 SPIN THE WHEEL 🎰</button>
+                <button id="spinBtn" onclick="requestSpin()">🎰 HOST SPIN (FREE / MANUAL) 🎰</button>
             </div>
         </div>
 
@@ -165,9 +214,8 @@
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-        import { getDatabase, ref, set, onValue, update } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+        import { getDatabase, ref, set, onValue, update, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
-        // Your Firebase Configuration
         const firebaseConfig = {
             apiKey: "AIzaSyCT9aPHko4gLd8Ho11H-ZqhLceBCsH3I_8",
             authDomain: "spin-the-wheel-dea67.firebaseapp.com",
@@ -179,31 +227,28 @@
             measurementId: "G-WLKCECMVKN"
         };
 
-        // Initialize Firebase
         const app = initializeApp(firebaseConfig);
         const db = getDatabase(app);
 
-        // State variables
         const numSlots = 20;
         let prizes = {};
         let usedSlots = [];
         let isSpinning = false;
         let currentRotation = 0;
+        let activeTicketCode = null;
 
-        // Parse routing views from URL parameters (?view=admin or ?view=host)
         const urlParams = new URLSearchParams(window.location.search);
-        const currentView = urlParams.get('view'); 
-        
+        const currentView = urlParams.get('view');
         const isAdmin = (currentView === 'admin');
-        const isHost = (currentView === 'host' || currentView === 'admin'); // Admin automatically gets host controls too
+        const isHost = (currentView === 'host' || currentView === 'admin');
 
-        // UI Elements
         const canvas = document.getElementById("canvas");
         const ctx = canvas.getContext("2d");
         const prizeDisplay = document.getElementById("prizeDisplay");
         const spinBtn = document.getElementById("spinBtn");
+        const redeemBtn = document.getElementById("redeemBtn");
+        const ticketMsg = document.getElementById("ticketMsg");
 
-        // Dynamically toggle views based on URLs
         if (isHost) {
             const spinEl = document.getElementById('spinControl');
             if (spinEl) spinEl.style.display = 'block';
@@ -214,10 +259,9 @@
             setupAdminPanelUI();
         }
 
-        // Dynamically build Admin Inputs
         function setupAdminPanelUI() {
             const container = document.getElementById("slotsSetup");
-            container.innerHTML = ""; // Clear out to avoid duplicates
+            container.innerHTML = "";
             for (let i = 1; i <= numSlots; i++) {
                 container.innerHTML += `
                     <div class="slot-row">
@@ -227,69 +271,136 @@
             }
         }
 
-        // Admin functionality: Save Prizes to Firebase Realtime Database
         window.savePrizes = function() {
             let updatedPrizes = {};
             for (let i = 1; i <= numSlots; i++) {
                 updatedPrizes[i] = document.getElementById(`prize-input-${i}`).value || `Slot ${i}`;
             }
-            
+
             set(ref(db, 'game/prizes'), updatedPrizes).then(() => {
                 set(ref(db, 'game/adminKey'), 'Bronson15');
                 alert("Prizes saved and synchronized live!");
             }).catch(err => alert("Security Error: " + err.message));
+        };
+
+        window.resetGame = function() {
+            if (confirm("Are you sure you want to reset the game? This will un-grey all slots and clear results.")) {
+                update(ref(db, 'game'), {
+                    'usedSlots': null,
+                    'state/spinning': false,
+                    'state/targetRotation': 0,
+                    'state/winningSlot': 0,
+                    'state/ticketCode': null,
+                    'adminKey': 'Bronson15'
+                }).then(() => {
+                    prizeDisplay.style.display = 'none';
+                    alert("Game has been completely reset!");
+                }).catch(err => alert("Security Error: " + err.message));
+            }
+        };
+
+        // Core spin helper used by both ticket holders and host
+        function triggerWheelSpin(ticketCode = null) {
+            if (isSpinning) return false;
+
+            let availableSlots = [];
+            for (let i = 1; i <= numSlots; i++) {
+                if (!usedSlots.includes(i)) availableSlots.push(i);
+            }
+
+            if (availableSlots.length === 0) {
+                alert("All slots have been used!");
+                return false;
+            }
+
+            let pickedSlot = availableSlots[Math.floor(Math.random() * availableSlots.length)];
+            let slotDegrees = 360 / numSlots;
+            let targetAngle = 270 - ((pickedSlot - 0.5) * slotDegrees);
+            if (targetAngle < 0) targetAngle += 360;
+
+            let finalRotation = currentRotation + 1800 + targetAngle - (currentRotation % 360);
+
+            update(ref(db, 'game'), {
+                'state/targetRotation': finalRotation,
+                'state/winningSlot': pickedSlot,
+                'state/spinning': true,
+                'state/ticketCode': ticketCode,
+                'state/timestamp': Date.now(),
+                'adminKey': 'Bronson15'
+            }).catch(err => alert("Security Error: " + err.message));
+
+            return true;
         }
 
-        // Updated Admin functionality: Reset the entire game state
-window.resetGame = function() {
-    if (confirm("Are you sure you want to reset the game? This will un-grey all slots and clear results.")) {
-        
-        // FIX: Clear usedSlots and reset state simultaneously while passing authorization
-        update(ref(db, 'game'), {
-            'usedSlots': null,
-            'state/spinning': false,
-            'state/targetRotation': 0,
-            'state/winningSlot': 0,
-            'adminKey': 'Bronson15'
-        }).then(() => {
-            prizeDisplay.style.display = 'none';
-            alert("Game has been completely reset!");
-        }).catch(err => alert("Security Error: " + err.message));
-    }
-}
+        // Redeem a GoCardless-issued ticket code once and spin
+        window.redeemAndSpin = async function() {
+            if (isSpinning) return;
 
-        // Updated Host / Admin functionality: Trigger a spin state in Firebase
-window.requestSpin = function() {
-    if (isSpinning) return;
-    
-    let availableSlots = [];
-    for(let i = 1; i <= numSlots; i++) {
-        if(!usedSlots.includes(i)) availableSlots.push(i);
-    }
+            const rawInput = document.getElementById("ticketInput").value.trim().toUpperCase();
+            if (!rawInput) {
+                ticketMsg.style.color = "#e74c3c";
+                ticketMsg.innerText = "Please enter your ticket number.";
+                return;
+            }
 
-    if(availableSlots.length === 0) {
-        alert("All slots have been used!");
-        return;
-    }
+            let availableSlots = [];
+            for (let i = 1; i <= numSlots; i++) {
+                if (!usedSlots.includes(i)) availableSlots.push(i);
+            }
+            if (availableSlots.length === 0) {
+                ticketMsg.style.color = "#e74c3c";
+                ticketMsg.innerText = "All wheel slots have already been used.";
+                return;
+            }
 
-    let pickedSlot = availableSlots[Math.floor(Math.random() * availableSlots.length)];
-    let slotDegrees = 360 / numSlots;
-    let targetAngle = 270 - ((pickedSlot - 0.5) * slotDegrees); 
-    if (targetAngle < 0) targetAngle += 360;
-    
-    let finalRotation = currentRotation + 1800 + targetAngle - (currentRotation % 360);
+            redeemBtn.disabled = true;
+            ticketMsg.style.color = "#f1c40f";
+            ticketMsg.innerText = "Checking ticket...";
 
-    // FIX: We update 'game' node directly and pass the key alongside the state change
-    update(ref(db, 'game'), {
-        'state/targetRotation': finalRotation,
-        'state/winningSlot': pickedSlot,
-        'state/spinning': true,
-        'state/timestamp': Date.now(),
-        'adminKey': 'Bronson15'
-    }).catch(err => alert("Security Error: " + err.message));
-}
+            const ticketRef = ref(db, `tickets/${rawInput}`);
 
-        // LISTEN LIVE FOR DATA CHANGES (This runs across all views synchronously)
+            try {
+                const result = await runTransaction(ticketRef, (currentTicket) => {
+                    if (currentTicket === null) {
+                        return; // Abort: ticket does not exist
+                    }
+                    if (currentTicket.status !== "unused") {
+                        return; // Abort: already used or invalid
+                    }
+                    return {
+                        ...currentTicket,
+                        status: "redeemed",
+                        redeemedAt: Date.now()
+                    };
+                });
+
+                if (!result.committed) {
+                    ticketMsg.style.color = "#e74c3c";
+                    ticketMsg.innerText = "Invalid or already-used ticket number.";
+                    redeemBtn.disabled = false;
+                    return;
+                }
+
+                activeTicketCode = rawInput;
+                ticketMsg.style.color = "#2ecc71";
+                ticketMsg.innerText = `Ticket ${rawInput} accepted! Spinning once...`;
+                document.getElementById("ticketInput").value = "";
+
+                const started = triggerWheelSpin(rawInput);
+                if (!started) {
+                    redeemBtn.disabled = false;
+                }
+            } catch (err) {
+                ticketMsg.style.color = "#e74c3c";
+                ticketMsg.innerText = "Error checking ticket: " + err.message;
+                redeemBtn.disabled = false;
+            }
+        };
+
+        window.requestSpin = function() {
+            triggerWheelSpin(null);
+        };
+
         onValue(ref(db, 'game'), (snapshot) => {
             const data = snapshot.val();
             if (!data) return;
@@ -299,7 +410,7 @@ window.requestSpin = function() {
                 if (isAdmin) {
                     for (let i = 1; i <= numSlots; i++) {
                         const inputField = document.getElementById(`prize-input-${i}`);
-                        if(prizes[i] && inputField && !inputField.value) {
+                        if (prizes[i] && inputField && !inputField.value) {
                             inputField.value = prizes[i];
                         }
                     }
@@ -317,20 +428,19 @@ window.requestSpin = function() {
 
             if (data.state) {
                 document.getElementById("status").innerText = "Game Connected Live.";
-                
-                if(!data.state.spinning && data.state.targetRotation === 0) {
+
+                if (!data.state.spinning && data.state.targetRotation === 0) {
                     currentRotation = 0;
                 }
 
                 if (data.state.spinning && !isSpinning) {
-                    animateWheel(data.state.targetRotation, data.state.winningSlot);
+                    animateWheel(data.state.targetRotation, data.state.winningSlot, data.state.ticketCode);
                 }
             }
-            
+
             drawWheel();
         });
 
-        // Wheel rendering logic
         function drawWheel() {
             const radius = canvas.width / 2;
             const sliceAngle = (2 * Math.PI) / numSlots;
@@ -350,9 +460,9 @@ window.requestSpin = function() {
                 ctx.closePath();
 
                 if (isUsed) {
-                    ctx.fillStyle = (i % 2 === 0) ? "#555" : "#444"; 
+                    ctx.fillStyle = (i % 2 === 0) ? "#555" : "#444";
                 } else {
-                    ctx.fillStyle = (i % 2 === 0) ? "#9b59b6" : "#3498db"; 
+                    ctx.fillStyle = (i % 2 === 0) ? "#9b59b6" : "#3498db";
                 }
                 ctx.fill();
                 ctx.stroke();
@@ -368,14 +478,14 @@ window.requestSpin = function() {
             ctx.restore();
         }
 
-        // Smooth Animation loop for the Canvas
-        function animateWheel(targetRot, winningSlot) {
+        function animateWheel(targetRot, winningSlot, ticketCode) {
             isSpinning = true;
-            if(isHost && spinBtn) spinBtn.disabled = true;
+            if (isHost && spinBtn) spinBtn.disabled = true;
+            redeemBtn.disabled = true;
             prizeDisplay.style.display = 'none';
 
             let startRot = currentRotation;
-            let duration = 5000; 
+            let duration = 5000;
             let startTime = null;
 
             function easeOutQuad(t, b, c, d) {
@@ -397,24 +507,32 @@ window.requestSpin = function() {
                     isSpinning = false;
                     drawWheel();
 
-                    // Display Result everywhere
                     let prizeWon = prizes[winningSlot] || `Slot ${winningSlot}`;
-                    prizeDisplay.innerText = `🎰 Result: Slot ${winningSlot} -> ${prizeWon}`;
+                    const ticketLabel = ticketCode ? ` (${ticketCode})` : "";
+                    prizeDisplay.innerText = `🎰 Result${ticketLabel}: Slot ${winningSlot} -> ${prizeWon}`;
                     prizeDisplay.style.display = 'block';
 
                     if (isHost && spinBtn) {
                         spinBtn.disabled = false;
                     }
-                    if (isAdmin || (isHost && !isAdmin)) {
+                    redeemBtn.disabled = false;
+
+                    if (isAdmin || (isHost && !isAdmin) || activeTicketCode) {
                         update(ref(db, 'game/state'), { spinning: false });
                         set(ref(db, `game/usedSlots/${winningSlot}`), winningSlot);
+                        if (ticketCode) {
+                            update(ref(db, `tickets/${ticketCode}`), {
+                                winningSlot: winningSlot,
+                                prizeWon: prizeWon
+                            });
+                        }
+                        activeTicketCode = null;
                     }
                 }
             }
             requestAnimationFrame(animationLoop);
         }
 
-        // Initial draw
         drawWheel();
     </script>
 </body>
