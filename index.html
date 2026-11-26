@@ -214,7 +214,7 @@
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-        import { getDatabase, ref, set, onValue, update, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+        import { getDatabase, ref, set, get, onValue, update, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyCT9aPHko4gLd8Ho11H-ZqhLceBCsH3I_8",
@@ -333,71 +333,87 @@
         }
 
         // Redeem a GoCardless-issued ticket code once and spin
-        window.redeemAndSpin = async function() {
-            if (isSpinning) return;
+       window.redeemAndSpin = async function() {
+    if (isSpinning) return;
 
-            const rawInput = document.getElementById("ticketInput").value.trim().toUpperCase();
-            if (!rawInput) {
-                ticketMsg.style.color = "#e74c3c";
-                ticketMsg.innerText = "Please enter your ticket number.";
-                return;
-            }
+    const rawInput = document.getElementById("ticketInput").value.trim().toUpperCase();
+    if (!rawInput) {
+        ticketMsg.style.color = "#e74c3c";
+        ticketMsg.innerText = "Please enter your ticket number.";
+        return;
+    }
 
-            let availableSlots = [];
-            for (let i = 1; i <= numSlots; i++) {
-                if (!usedSlots.includes(i)) availableSlots.push(i);
-            }
-            if (availableSlots.length === 0) {
-                ticketMsg.style.color = "#e74c3c";
-                ticketMsg.innerText = "All wheel slots have already been used.";
-                return;
-            }
+    let availableSlots = [];
+    for (let i = 1; i <= numSlots; i++) {
+        if (!usedSlots.includes(i)) availableSlots.push(i);
+    }
+    if (availableSlots.length === 0) {
+        ticketMsg.style.color = "#e74c3c";
+        ticketMsg.innerText = "All wheel slots have already been used.";
+        return;
+    }
 
-            redeemBtn.disabled = true;
-            ticketMsg.style.color = "#f1c40f";
-            ticketMsg.innerText = "Checking ticket...";
+    redeemBtn.disabled = true;
+    ticketMsg.style.color = "#f1c40f";
+    ticketMsg.innerText = "Checking ticket...";
 
-            const ticketRef = ref(db, `tickets/${rawInput}`);
+    const ticketRef = ref(db, `tickets/${rawInput}`);
 
-try {
-    const result = await runTransaction(ticketRef, (currentTicket) => {
-        console.log("Ticket snapshot in transaction:", rawInput, currentTicket);
-        if (currentTicket === null) {
+    try {
+        // Step 1: Fetch directly from server so local cache has the real ticket data
+        const snap = await get(ticketRef);
+        if (!snap.exists()) {
+            ticketMsg.style.color = "#e74c3c";
+            ticketMsg.innerText = "Invalid ticket number (not found).";
+            redeemBtn.disabled = false;
             return;
         }
-        if (currentTicket.status !== "unused") {
+
+        const ticketData = snap.val();
+        if (ticketData.status !== "unused") {
+            ticketMsg.style.color = "#e74c3c";
+            ticketMsg.innerText = "This ticket has already been used.";
+            redeemBtn.disabled = false;
             return;
         }
-        return {
-            ...currentTicket,
-            status: "redeemed",
-            redeemedAt: Date.now()
-        };
-    });
-    console.log("Transaction result:", result.committed, result.snapshot?.val());
 
-                if (!result.committed) {
-                    ticketMsg.style.color = "#e74c3c";
-                    ticketMsg.innerText = "Invalid or already-used ticket number.";
-                    redeemBtn.disabled = false;
-                    return;
-                }
-
-                activeTicketCode = rawInput;
-                ticketMsg.style.color = "#2ecc71";
-                ticketMsg.innerText = `Ticket ${rawInput} accepted! Spinning once...`;
-                document.getElementById("ticketInput").value = "";
-
-                const started = triggerWheelSpin(rawInput);
-                if (!started) {
-                    redeemBtn.disabled = false;
-                }
-            } catch (err) {
-                ticketMsg.style.color = "#e74c3c";
-                ticketMsg.innerText = "Error checking ticket: " + err.message;
-                redeemBtn.disabled = false;
+        // Step 2: Atomically mark as redeemed (handling initial null cache pass safely)
+        const result = await runTransaction(ticketRef, (currentTicket) => {
+            if (currentTicket === null) {
+                return { ...ticketData, status: "redeemed", redeemedAt: Date.now() };
             }
-        };
+            if (currentTicket.status !== "unused") {
+                return; // Abort if another person just claimed it
+            }
+            return {
+                ...currentTicket,
+                status: "redeemed",
+                redeemedAt: Date.now()
+            };
+        });
+
+        if (!result.committed) {
+            ticketMsg.style.color = "#e74c3c";
+            ticketMsg.innerText = "Ticket could not be redeemed (already used).";
+            redeemBtn.disabled = false;
+            return;
+        }
+
+        activeTicketCode = rawInput;
+        ticketMsg.style.color = "#2ecc71";
+        ticketMsg.innerText = `Ticket ${rawInput} accepted! Spinning once...`;
+        document.getElementById("ticketInput").value = "";
+
+        const started = triggerWheelSpin(rawInput);
+        if (!started) {
+            redeemBtn.disabled = false;
+        }
+    } catch (err) {
+        ticketMsg.style.color = "#e74c3c";
+        ticketMsg.innerText = "Error checking ticket: " + err.message;
+        redeemBtn.disabled = false;
+    }
+};
 
         window.requestSpin = function() {
             triggerWheelSpin(null);
